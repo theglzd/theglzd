@@ -1,145 +1,159 @@
 #!/usr/bin/env python3
-"""Generates the profile panels in assets/. Edit the text below, run `python3 build.py`."""
+"""Builds the profile dashboard in assets/ from live GitHub data.
+
+Edit the text below, then run:  GITHUB_TOKEN=$(gh auth token) python3 build.py
+"""
+import json
+import os
+import urllib.request
+from datetime import date
 from html import escape
 from pathlib import Path
 
-HANDLE = "THEGLZD"
-ROLES = ["Full-Stack Software Developer", "Software Development Team Lead"]
-MOTTO = "Design. Build. Test. Ship. Repeat."
-# code pane: each line is a list of (text, css class)
-CODE = [[("const ", "a"), ("developer", ""), (" = {", "d")],
-        [("  backend: ", ""), ("[", "d"), ('"Java"', "g"), (", ", "d"), ('"Node.js"', "g"), ("],", "d")],
-        [("  frontend: ", ""), ("[", "d"), ('"React"', "g"), (", ", "d"), ('"Next.js"', "g"), ("],", "d")],
-        [("  database: ", ""), ('"PostgreSQL"', "g"), (",", "d")],
-        [("  reviews: ", ""), ('"small PRs"', "g"), (",", "d")],
-        [("  ships: ", ""), ("true", "a"), (",", "d")],
-        [("};", "d")],
-        [],
-        [("export default ", "a"), ("developer", ""), (";", "d")]]
-FLOWS = [("request", ["browser", "api", "service", "cache", "database"]),
-         ("build", ["scope", "design", "implement", "review", "ship"])]
-STACK = [("backend", ["Java", "Spring Boot", "Node.js", "NestJS", "Fastify"]),
-         ("frontend", ["TypeScript", "React", "Next.js", "Vite", "Tailwind CSS"]),
-         ("data", ["PostgreSQL", "Redis", "S3 storage"]),
-         ("platform", ["Docker", "Keycloak", "LDAP", "OpenAPI"])]
-
+LOGIN = "theglzd"
+ROLE = "Full-Stack Software Developer"
+BUILDS = ["backend APIs", "web interfaces", "data models", "teams that ship"]
+STACK = [("Backend", ["Java", "Spring Boot", "Node.js", "NestJS", "Fastify"]),
+         ("Frontend", ["TypeScript", "React", "Next.js", "Vite", "Tailwind CSS"]),
+         ("Data", ["PostgreSQL", "Redis", "S3 storage"]),
+         ("Platform", ["Docker", "Keycloak", "LDAP", "OpenAPI"])]
+DAYS = 14
 W = 860
-BG, BAR, LINE = "#07110e", "#0d1c17", "#1d3a30"
-GREEN, AMBER, TEXT, DIM = "#5dff9b", "#ffb454", "#d3ebdf", "#7fa593"
-
-STYLE = f"""
-text{{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;font-size:15px;fill:{TEXT};white-space:pre}}
-.g{{fill:{GREEN}}}.a{{fill:{AMBER}}}.d{{fill:{DIM}}}.b{{font-weight:700}}
-.in{{animation:in .01s linear both}}
-.cur{{animation:blink 1.1s steps(1) infinite}}
-.scan{{animation:scan 7s linear infinite}}
-@keyframes in{{from{{opacity:0}}to{{opacity:1}}}}
-@keyframes blink{{50%{{opacity:0}}}}
-@keyframes scan{{from{{transform:translateY(-90px)}}to{{transform:translateY(600px)}}}}
-@media (prefers-reduced-motion:reduce){{*{{animation:none!important}}.scan,.pulse{{display:none}}}}
-"""
-
-FONT = {"T": "11111 00100 00100 00100 00100 00100 00100",
-        "H": "10001 10001 10001 11111 10001 10001 10001",
-        "E": "11111 10000 10000 11110 10000 10000 11111",
-        "G": "01111 10000 10000 10011 10001 10001 01111",
-        "L": "10000 10000 10000 10000 10000 10000 11111",
-        "Z": "11111 00001 00010 00100 01000 10000 11111",
-        "D": "11110 10001 10001 10001 10001 10001 11110"}
+THEMES = {
+    "dark": dict(card="#12181f", line="#28323d", text="#eef2f6", dim="#9aa7b4", soft="#1c252f", a="#e06c1f", b="#1a9e8c"),
+    "light": dict(card="#ffffff", line="#d5dce3", text="#17202a", dim="#566370", soft="#f0f3f6", a="#d9600f", b="#0f8f7e"),
+}
+QUERY = """query($login:String!){user(login:$login){
+  followers{totalCount}
+  repositories(first:100,privacy:PUBLIC,ownerAffiliations:OWNER,isFork:false){totalCount nodes{stargazerCount}}
+  contributionsCollection{contributionCalendar{totalContributions weeks{contributionDays{date contributionCount}}}}}}"""
 
 
-def t(x, y, s, cls="", extra=""):
-    return f'<text x="{x}" y="{y}" class="{cls}" {extra}>{escape(s)}</text>'
+def fetch():
+    req = urllib.request.Request(
+        "https://api.github.com/graphql",
+        json.dumps({"query": QUERY, "variables": {"login": LOGIN}}).encode(),
+        {"Authorization": f"bearer {os.environ['GITHUB_TOKEN']}", "User-Agent": "profile-dashboard"})
+    with urllib.request.urlopen(req, timeout=30) as res:
+        body = json.load(res)
+    if body.get("errors"):
+        raise SystemExit(body["errors"])
+    u = body["data"]["user"]
+    cal = u["contributionsCollection"]["contributionCalendar"]
+    days = [(date.fromisoformat(d["date"]), d["contributionCount"]) for w in cal["weeks"] for d in w["contributionDays"]]
+    return dict(days=days[-DAYS:], active=sum(n > 0 for _, n in days), total=cal["totalContributions"],
+                repos=u["repositories"]["totalCount"], followers=u["followers"]["totalCount"],
+                stars=sum(r["stargazerCount"] for r in u["repositories"]["nodes"]))
 
 
-def later(sec, *parts):
-    return f'<g class="in" style="animation-delay:{sec:.2f}s">{"".join(parts)}</g>'
+def style(c):
+    n, dur = len(BUILDS), 3 * len(BUILDS)
+    show = 100 / n
+    return f"""<style>
+text{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;font-size:15px;fill:{c['text']}}}
+.d{{fill:{c['dim']}}}.b{{font-weight:600}}
+.w{{opacity:0;animation:word {dur}s infinite}}
+.bar{{transform-box:fill-box;transform-origin:bottom;animation:grow .8s cubic-bezier(.2,.8,.2,1) both}}
+.up{{animation:up .6s ease-out both}}
+@keyframes word{{0%{{opacity:0;transform:translateY(12px)}}3%,{show-3:.1f}%{{opacity:1;transform:none}}{show:.1f}%,100%{{opacity:0;transform:translateY(-12px)}}}}
+@keyframes grow{{from{{transform:scaleY(0)}}}}
+@keyframes up{{from{{opacity:0;transform:translateY(10px)}}}}
+@media (prefers-reduced-motion:reduce){{*{{animation:none!important}}.w0{{opacity:1}}.dot{{display:none}}}}
+</style>"""
 
 
-def frame(h, title, desc, body, bar):
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {h}" width="{W}" height="{h}" role="img" aria-labelledby="t d">
-<title id="t">{escape(title)}</title><desc id="d">{escape(desc)}</desc>
-<style>{STYLE}</style>
-<defs><clipPath id="c"><rect width="{W}" height="{h}" rx="10"/></clipPath>
-<linearGradient id="s" x2="0" y2="1"><stop stop-color="{GREEN}" stop-opacity="0"/><stop offset="1" stop-color="{GREEN}" stop-opacity=".07"/></linearGradient></defs>
-<g clip-path="url(#c)"><rect width="{W}" height="{h}" fill="{BG}"/>
-<rect width="{W}" height="34" fill="{BAR}"/>{t(20, 22, bar, "d")}
-{body}</g>
-<rect x=".5" y=".5" width="{W-1}" height="{h-1}" rx="10" fill="none" stroke="{LINE}"/></svg>
-"""
+def svg(h, title, desc, c, body):
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {h}" width="{W}" height="{h}" role="img" aria-labelledby="t d">'
+            f'<title id="t">{escape(title)}</title><desc id="d">{escape(desc)}</desc>{style(c)}{"".join(body)}</svg>\n')
 
 
-def rule(x1, y1, x2, y2):
-    return f'<path d="M{x1} {y1}L{x2} {y2}" stroke="{LINE}"/>'
+def card(c, x, y, w, h):
+    return f'<rect x="{x+.5}" y="{y+.5}" width="{w-1}" height="{h-1}" rx="14" fill="{c["card"]}" stroke="{c["line"]}"/>'
 
 
-def prompt(x, y, cmd):
-    return t(x, y, "$", "a b") + t(x + 18, y, cmd)
+def t(x, y, s, cls="", size=None, anchor=None, css=""):
+    st = (f"font-size:{size}px;" if size else "") + css
+    return (f'<text x="{x}" y="{y}" class="{cls}"' + (f' text-anchor="{anchor}"' if anchor else "")
+            + (f' style="{st}"' if st else "") + f'>{escape(str(s))}</text>')
 
 
-def hero():
-    h, split = 520, 548
-    o = [rule(split, 34, split, 346), rule(0, 346, W, 346)]
-    # identity
-    o.append(prompt(28, 72, "whoami"))
-    cell, x0, y0 = 11, 28, 96
-    for i, ch in enumerate(HANDLE):
-        px = "".join(f'<rect x="{x0 + (i*6+c)*cell}" y="{y0 + r*cell}" width="{cell-1.5}" height="{cell-1.5}"/>'
-                     for r, row in enumerate(FONT[ch].split()) for c, bit in enumerate(row) if bit == "1")
-        o.append(f'<g class="in g" style="animation-delay:{.4 + i*.12:.2f}s">{px}</g>')
-    o.append(later(1.5, prompt(28, 214, "cat role.txt")))
-    for i, r in enumerate(ROLES):
-        o.append(later(1.9 + i * .25, t(28, 244 + i * 26, r, "b", 'style="font-size:18px"')))
-    o.append(later(2.6, prompt(28, 312, "xxd motto.txt"),
-                   f'<rect class="cur" x="172" y="299" width="9" height="17" fill="{GREEN}"/>'))
-    # code pane
-    for i, line in enumerate(CODE):
-        y = 72 + i * 28
-        spans = "".join(f'<tspan class="{c}">{escape(x)}</tspan>' for x, c in line)
-        o.append(t(split + 30, y, str(i + 1), "d", 'text-anchor="end" style="font-size:13px"'))
-        o.append(later(.6 + i * .22, f'<text x="{split + 42}" y="{y}" style="font-size:13px">{spans}</text>'))
-    # hexdump: the real bytes of MOTTO
-    data = (MOTTO + "\n").encode()
-    for i in range(0, len(data), 16):
-        chunk, y = data[i:i + 16], 382 + i // 16 * 28
-        pairs = " ".join(chunk[j:j + 2].hex() for j in range(0, len(chunk), 2))
-        asc = "".join(chr(b) if 32 <= b < 127 else "." for b in chunk)
-        o.append(later(3 + i / 40, t(28, y, f"{i:08x}:", "d"), t(132, y, pairs), t(split + 28, y, asc, "g b")))
-    # status line
-    o.append(f'<rect y="{h-46}" width="{W}" height="46" fill="{BAR}"/>')
-    o.append(t(28, h - 18, "[dev]", "g b") + t(88, h - 18, "0:identity*  1:flow  2:stack", "d")
-             + t(W - 28, h - 18, "full-stack", "a", 'text-anchor="end"'))
-    o.append(f'<rect class="scan" width="{W}" height="90" fill="url(#s)"/>')
-    return frame(h, "theglzd terminal dashboard", ". ".join(ROLES) + ". " + MOTTO, "".join(o), "theglzd@github: ~/identity")
+def system_map(c, x, y):
+    """Browser -> API -> database / cache, with requests moving along the links."""
+    o = [t(x + 24, y + 36, "How my apps fit together", "b", 16)]
+    nodes = [(24, 101, 134, "Interface", "React, Next.js", "a"), (209, 101, 134, "API", "Spring, NestJS", "a"),
+             (394, 62, 134, "Database", "PostgreSQL", "b"), (394, 140, 134, "Cache", "Redis", "b")]
+    links = [("M158 130H209", 1.6, 0), ("M343 130C370 130 367 91 394 91", 1.6, .5), ("M343 130C370 130 367 169 394 169", 1.6, 1.1)]
+    o.append(f'<g transform="translate({x} {y})">')
+    for path, dur, begin in links:
+        o.append(f'<path d="{path}" fill="none" stroke="{c["dim"]}" stroke-width="2" opacity=".6"/>')
+        o.append(f'<circle class="dot" r="5" fill="{c["a"]}"><animateMotion path="{path}" dur="{dur}s" begin="-{begin}s" repeatCount="indefinite"/></circle>')
+    for nx, ny, nw, name, tech, col in nodes:
+        o.append(f'<rect x="{nx}" y="{ny}" width="{nw}" height="58" rx="10" fill="{c["soft"]}" stroke="{c[col]}" stroke-width="1.5"/>')
+        o.append(t(nx + 14, ny + 25, name, "b") + t(nx + 14, ny + 45, tech, "d", 14))
+    return o + ["</g>"]
 
 
-def flow():
-    h, o, xs = 250, [], [150 + i * 153 for i in range(5)]
-    for r, (name, steps) in enumerate(FLOWS):
-        y, col = 92 + r * 88, (GREEN, AMBER)[r]
-        o.append(t(28, y + 5, name, ("g" if r == 0 else "a") + " b"))
-        o.append(f'<path d="M{xs[0]} {y}H{xs[-1]}" stroke="{LINE}" stroke-width="2"/>')
-        for x, s in zip(xs, steps):
-            o.append(f'<circle cx="{x}" cy="{y}" r="8" fill="{BG}" stroke="{col}" stroke-width="2"/>')
-            o.append(t(x, y + 34, s, "", 'text-anchor="middle"'))
-        o.append(f'<circle class="pulse" cy="{y}" r="4.5" fill="{col}"><animate attributeName="cx" values="{";".join(map(str, xs))}" dur="7s" begin="{-r*3.5}s" repeatCount="indefinite" calcMode="spline" keySplines="{";".join([".7 0 .3 1"]*4)}"/></circle>')
-    return frame(h, "Request path and build cycle", "; ".join(f"{n}: {', '.join(s)}" for n, s in FLOWS), "".join(o), "theglzd@github: ~/flow")
+def stats(c, d, x, y):
+    # Zero values are left out, so stars and followers appear once they exist.
+    rows = [("stars", d["stars"]), ("followers", d["followers"]), ("active days", d["active"]), ("public repos", d["repos"])]
+    rows = [r for r in rows if r[1]][:3]
+    o = [t(x + 24, y + 36, "GitHub, last year", "b", 16),
+         t(x + 24, y + 98, f'{d["total"]:,}', "b up", 50), t(x + 24, y + 122, "contributions", "d")]
+    for i, (name, n) in enumerate(rows):
+        yy = y + 156 + i * 25
+        o.append(t(x + 24, yy, name, "d") + t(x + 269, yy, f"{n:,}", "b", None, "end"))
+    return o
 
 
-def stack():
-    rows, o = len(STACK), []
-    h = 34 + rows * 50 + 18
+def activity(c, d, y):
+    days, x0, base, plot = d["days"], 24, y + 158, 84
+    top = max(4, max(n for _, n in days))
+    step = (W - 48) / len(days)
+    peak = max(range(len(days)), key=lambda i: (days[i][1], i))
+    o = [t(24, y + 36, f"Daily contributions, last {len(days)} days", "b", 16),
+         t(W - 24, y + 36, f"Updated {days[-1][0]:%b} {days[-1][0].day}, {days[-1][0].year}", "d", 14, "end"),
+         f'<path d="M{x0} {base+.5}H{W-24}" stroke="{c["line"]}"/>']
+    for i, (day, n) in enumerate(days):
+        bw = min(24, step - 6)
+        x = x0 + (i + .5) * step - bw / 2
+        if n:
+            h = max(6, plot * n / top)
+            o.append(f'<path class="bar" style="animation-delay:{i*.03:.2f}s" d="M{x:.1f} {base}v{-(h-4):.1f}q0 -4 4 -4h{bw-8:.1f}q4 0 4 4v{h-4:.1f}z" fill="{c["a"]}"/>')
+            if i == peak:
+                o.append(t(round(x + bw / 2, 1), round(base - h - 8, 1), n, "b", 14, "middle"))
+        if (len(days) - 1 - i) % 3 == 0:
+            o.append(t(round(x + bw / 2, 1), base + 22, f"{day:%b} {day.day}", "d", 13, "middle"))
+    return o
+
+
+def dashboard(c, d):
+    o = [card(c, 0, 0, W, 148), f'<rect x="24" y="30" width="5" height="88" rx="2.5" fill="{c["a"]}"/>',
+         t(48, 66, ROLE, "b", 34, css="letter-spacing:-.5px"), t(48, 106, "and team lead. I build", "d", 21)]
+    for i, s in enumerate(BUILDS):
+        o.append(t(256, 106, s, f"b w w{i}", 21, css=f"animation-delay:{i*3}s"))
+    o += [card(c, 0, 162, 553, 232), *system_map(c, 0, 162),
+          card(c, 567, 162, 293, 232), *stats(c, d, 567, 162),
+          card(c, 0, 408, W, 196), *activity(c, d, 408)]
+    return svg(604, f"{LOGIN} developer dashboard",
+               f'{ROLE} and team lead. {d["total"]} contributions in the last year.', c, o)
+
+
+def stack(c, _):
+    o, rowh = [card(c, 0, 0, W, 24 + len(STACK) * 52)], 52
     for r, (name, items) in enumerate(STACK):
-        y = 74 + r * 50
-        o.append(t(28, y, name + "/", "g b"))
-        o += [t(150 + i * 138, y, s) for i, s in enumerate(items)]
-        if r < rows - 1:
-            o.append(rule(28, y + 20, W - 28, y + 20))
-    return frame(h, "Tech stack", "; ".join(f"{n}: {', '.join(s)}" for n, s in STACK), "".join(o), "theglzd@github: ~/stack")
+        y = 16 + r * rowh
+        o.append(t(24, y + 31, name, "b"))
+        for i, s in enumerate(items):
+            x = 130 + i * 142
+            o.append(f'<g class="up" style="animation-delay:{(r+i)*.08:.2f}s"><rect x="{x}" y="{y+6}" width="132" height="38" rx="9" fill="{c["soft"]}"/>'
+                     + t(x + 66, y + 30, s, "", None, "middle") + "</g>")
+    return svg(24 + len(STACK) * rowh, "Tech stack", "; ".join(f"{n}: {', '.join(s)}" for n, s in STACK), c, o)
 
 
 if __name__ == "__main__":
+    data = fetch()
     out = Path(__file__).parent / "assets"
     out.mkdir(exist_ok=True)
-    for fn in (hero, flow, stack):
-        (out / f"{fn.__name__}.svg").write_text(fn(), encoding="utf-8")
+    for theme, colors in THEMES.items():
+        for name, fn in (("dashboard", dashboard), ("tech", stack)):
+            (out / f"{name}-{theme}.svg").write_text(fn(colors, data), encoding="utf-8")
